@@ -1,0 +1,23 @@
+import binascii
+import copy 
+import hashlib
+import json
+import re
+from collections import OrderedDict
+from time import time
+from urllib.parse import urlparse
+from uuid import uuid4
+import requests
+from Crypto.Hash import SHA256
+from Crypto.PublicKey import RSA
+from Crypto.Signature import pkcs_15
+from flask import Flask, jsonify, render_template, request
+from flask_cors import CORS
+
+MINING_SENDER = "The Blockchain"
+MINING_REWARD = 1
+MINING_DIFFICULTY = 2
+START_BALANCE = 1000
+CODE_WINDOW_SECONDS = 30
+TX_FIELDS = ['type', 'sender_public_key', 'item', 'amount', 'details', 'timestamp']
+
