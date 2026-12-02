@@ -1,5 +1,4 @@
 import binascii
-import copy 
 import hashlib
 import json
 import re
@@ -17,7 +16,143 @@ from flask_cors import CORS
 MINING_SENDER = "The Blockchain"
 MINING_REWARD = 1
 MINING_DIFFICULTY = 2
-START_BALANCE = 1000
-CODE_WINDOW_SECONDS = 30
-TX_FIELDS = ['type', 'sender_public_key', 'item', 'amount', 'details', 'timestamp']
 
+#ticket rules that are the same for every event
+EVENT_CAPACITY = 5           #tickets available per event 
+MAX_PER_WALLET = 2           #most tickets one wallet may hold for an event
+RESALE_CAP_PERCENT = 110     #a resale may nt cost more than this % of face price 
+ROYALTY_PERCENT = 10         # share of every resale that is owed to the organizer 
+
+
+#defines the info that every transaction must have 
+TX_FIELDS = ['type', 'sender_public_key', 'recipient_public_key', 'item', 'amount', 'timestamp']
+
+
+#defines a function that creates the exact message that needs to be digitally signed 
+def tx_message(tx):
+    """The exact text that is signed. The client builds the same text."""
+    #json.dump converts the ordered dictionary into a JSON string 
+    return json.dumps(OrderedDict((k, tx[k]) for k in TX_FIELDS), sort_keys=True)
+
+
+#defines a function that checks whether a transaction really came from the person who claims to have sent it 
+def verify_signature(public_key_hex, message, signature_hex):
+    try:
+        key = RSA.import_key(binascii.unhexlify(public_key_hex))   #converts public key from hexadecimal to binary data 
+        #the verifier check whether the signature matches the message and public key 
+        pkcs1_15.new(key).verify(SHA256.new(message.encode('utf8')), binascii.unhexlify(signature_hex))
+        return True
+    #if the key/signature is invalid, verification will raise an error
+    except (ValueError, TypeError):
+        return False
+    
+
+#ensures ticket prices are valid numbers and cannot be negative 
+def to_number(value):
+    try:
+        number = float(value) #attempts to convert the input into a floating-point number 
+    except (TypeError, ValueError):
+        raise ValueError('Price must be a number')
+    if number < 0 or number != number:  #checks if number is negative or not a number 
+        raise ValueError('Price must be zero or more')
+    return number
+
+
+#checks how many unsused tickets a person currently owns for a specific event 
+def tickets_owned(state, event_id, wallet):
+    count = 0
+    for ticket in state['tickets'].values():  #goes through every ticket stored in the blockchain state 
+        if ticket['event_id'] == event_id and ticket['owner'] == wallet and not ticket['used']:
+            count += 1
+    return count
+
+
+#creates fresh starting point 
+def new_state():
+    return {'events': {}, 'tickets': {}, 'seen': set()}  #returns dictionary with three empty data structures 
+
+
+#checks whether transactions follow the rules 
+def apply_rules(state, tx):
+    """Check one transaction against the ticket rules and update the state. Raises ValueError if it breaks a rule."""
+    kind, sender, item = tx['type'], tx['sender_public_key'], tx['item'] #extracts three pieces of info 
+    if kind == 'REWARD':
+        return
+    if tx['signature'] in state['seen']:
+        raise ValueError('Duplicate transaction')
+    state['seen'].add(tx['signature'])
+
+
+    #checks if the transaction is creating a new event 
+    if kind == 'CREATE_EVENT':
+        if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,39}', item):
+            raise ValueError('Event id must be lowercase letters, numbers or dashes')
+        if item in state['events']:
+            raise ValueError('Event already exists')
+        state['events'][item] = {'organizer': sender, 'face_price': to_number(tx['amount']), #creates a new event and stores its information in the events dictionary 
+                                 'sold': 0, 'royalties': 0}
+
+    #checks whether the transaction is purchasing a ticket 
+    elif kind == 'BUY_TICKET':
+        event = state['events'].get(item)
+        if not event:
+            raise ValueError('Unknown event')
+        if event['sold'] >= EVENT_CAPACITY:    #checks whether the event has reached its max ticket capacity 
+            raise ValueError('Sold out')
+        if to_number(tx['amount']) != event['face_price']:  #checks whether the buyer is paying the exact original ticket price 
+            raise ValueError('Price must be the face value ($%g)' % event['face_price'])
+        if tickets_owned(state, item, sender) >= MAX_PER_WALLET:  #checks how many unused tickets the buyer already owns 
+            raise ValueError('Limit reached: %d tickets per wallet' % MAX_PER_WALLET)
+        event['sold'] += 1  #increases the number of tickets sold by one 
+        ticket_id = '%s-%03d' % (item, event['sold'])
+        state['tickets'][ticket_id] = {'event_id': item, 'owner': sender, 'used': False, 'resales': 0}
+
+
+    #checks whther the transaction involves reselling a ticket 
+    elif kind == 'RESELL':
+        ticket = state['tickets'].get(item)  #searches for the ticket using its ID 
+        if not ticket:
+            raise ValueError('Unknown ticket')
+        if ticket['owner'] != sender:   #checks whether the person sending the transaction owns the ticket 
+            raise ValueError('Sender does not own this ticket')
+        if ticket['used']:
+            raise ValueError('Ticket already used')
+        event = state['events'][ticket['event_id']]  #finds the event associated with this ticket 
+        price = to_number(tx['amount'])  #converts the resale amount into a numerical value 
+        if price > event['face_price'] * RESALE_CAP_PERCENT / 100:
+            raise ValueError('Resale price exceeds the cap of %d%% of face value' % RESALE_CAP_PERCENT)
+        buyer = tx['recipient_public_key']  #gets the public key of the person purchasing the resold ticket 
+        if not buyer or buyer == sender:
+            raise ValueError('Choose a different recipient')
+        if tickets_owned(state, ticket['event_id'], buyer) >= MAX_PER_WALLET:
+            raise ValueError('Limit reached: %d tickets per wallet' % MAX_PER_WALLET)  #prevents the buyer form exceeding the two-ticket wallet limit
+        ticket['owner'] = buyer
+        ticket['resales'] += 1
+        event['royalties'] += price * ROYALTY_PERCENT / 100  #calculates the 10% of the resale price and adds it to the events royalties
+
+
+    #checks if the transaction is checking in a ticket at the event 
+    elif kind == 'CHECKIN':
+        ticket = state['tickets'].get(item)
+        if not ticket:
+            raise ValueError('Unknown ticket')
+        if state['events'][ticket['event_id']]['organizer'] != sender:  #checks if the person sending the transaction is the event organizer 
+            raise ValueError("Only the event organizer can check in tickets")
+        if ticket['used']:
+            raise ValueError('Ticket already used')
+        ticket['used'] = True
+
+    else:
+        raise ValueError('Unknown transaction type')
+
+
+#rebuilds the ticketing system by replaying all the transactions in order 
+def build_state(chain, pending=()):
+    """Replay every transaction (confirmed, then pending) to find who owns what right now."""
+    state = new_state()
+    for block in chain: #goes through every block in the blockchain 
+        for tx in block['transactions']:
+            apply_rules(state, tx)
+    for tx in pending:  #goes through transaction that have not yet been confirmed in a block 
+        apply_rules(state, tx)
+    return state
