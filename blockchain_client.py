@@ -33,5 +33,24 @@ class Transaction:
         self.amount = amount
         self.details = details
         self.timestamp = str(time())
+    def to_dict(self):
+        # Same field names as the node's TX_FIELDS
+        return OrderedDict({
+            'type': self.type,
+            'sender_public_key': self.sender_public_key,
+            'item': self.item,
+            'amount': self.amount,
+            'details': self.details,
+            'timestamp': self.timestamp,
+        })
+
+    def sign_transaction(self):
+        # The node rebuilds this exact text to verify the signature
+        return sign_message(self.sender_private_key, json.dumps(self.to_dict(), sort_keys=True))
+
+
+# initialize the client
+app = Flask(__name__)
+
 
         
