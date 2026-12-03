@@ -13,3 +13,25 @@ from Crypto.Hash import SHA256
 from Crypto.PublicKey import RSA
 from Crypto.Signature import pkcs1_15
 from flask import Flask, jsonify, render_template, request
+
+TX_TYPES = ['CREATE_EVENT', 'BUY_TICKET', 'LIST_TICKET', 'BUY_LISTED', 'CHECKIN']
+CODE_WINDOW_SECONDS = 30
+
+
+def sign_message(private_key_hex, message):
+    private_key = RSA.import_key(binascii.unhexlify(private_key_hex))
+    h = SHA256.new(message.encode('utf8'))
+    return binascii.hexlify(pkcs1_15.new(private_key).sign(h)).decode('ascii')
+
+
+class Transaction:
+    def __init__(self, tx_type, sender_public_key, sender_private_key, item, amount, details):
+        self.type = tx_type
+        self.sender_public_key = sender_public_key
+        self.sender_private_key = sender_private_key
+        self.item = item
+        self.amount = amount
+        self.details = details
+        self.timestamp = str(time())
+
+        
