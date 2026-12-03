@@ -92,3 +92,23 @@ def generate_transaction():
         return jsonify({'transaction': transaction.to_dict(), 'signature': transaction.sign_transaction()}), 200
     except (KeyError, ValueError, TypeError):
         return jsonify({'message': 'Could not sign. Check that the private key and the fields are correct'}), 400
+
+@app.route('/generate/entry_code', methods=['POST'])
+def generate_entry_code():
+    """A short-lived code: the ticket owner signs the ticket id plus the current 30-second window."""
+    f = request.form
+    try:
+        window = int(time() // CODE_WINDOW_SECONDS)
+        ticket_id = f['ticket_id'].strip()
+        signature = sign_message(f['sender_private_key'].strip(), f"ENTRY|{ticket_id}|{window}")
+        return jsonify({'ticket_id': ticket_id, 'window': window, 'signature': signature}), 200
+    except (KeyError, ValueError, TypeError):
+        return jsonify({'message': 'Could not sign. Check the private key and ticket id'}), 400
+
+if __name__ == '__main__':
+    from argparse import ArgumentParser
+
+    parser = ArgumentParser()
+    parser.add_argument('-p', '--port', default=8000, type=int, help='port')
+    args = parser.parse_args()
+    app.run(host='127.0.0.1', port=args.port, debug=True)
