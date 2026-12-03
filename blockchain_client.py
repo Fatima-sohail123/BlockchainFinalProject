@@ -80,4 +80,15 @@ def new_wallet():
         'private_key': binascii.hexlify(private_key.export_key(format='DER')).decode('ascii'),
         'public_key': binascii.hexlify(public_key.export_key(format='DER')).decode('ascii'),
     }), 200
-        
+
+@app.route('/generate/transaction', methods=['POST'])
+def generate_transaction():
+    f = request.form
+    try:
+        if f['type'] not in TX_TYPES:
+            raise ValueError('Choose a transaction type')
+        transaction = Transaction(f['type'], f['sender_public_key'].strip(), f['sender_private_key'].strip(),
+                                  f['item'].strip(), f['amount'].strip(), f.get('details', ''))
+        return jsonify({'transaction': transaction.to_dict(), 'signature': transaction.sign_transaction()}), 200
+    except (KeyError, ValueError, TypeError):
+        return jsonify({'message': 'Could not sign. Check that the private key and the fields are correct'}), 400
