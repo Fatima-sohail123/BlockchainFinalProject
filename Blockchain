@@ -156,3 +156,249 @@ def build_state(chain, pending=()):
     for tx in pending:  #goes through transaction that have not yet been confirmed in a block 
         apply_rules(state, tx)
     return state
+
+
+class Blockchain:
+
+    def __init__(self):
+        self.transactions = []
+        self.chain = []  #stores all the blocks that have been created in the blockchain
+        self.nodes = set() #stores the URLs of other blockchain nodes connected to this node
+        self.node_id = str(uuid4()).replace('-', '')
+        # Create the genesis block
+        self.create_block(0, '00')  #creates the genesis block which is the very first block 
+
+
+#defines a function that registers another blockchain node
+    def register_node(self, node_url):
+        parsed_url = urlparse(node_url)   #breaks the URL into different parts like the domain and path
+        if parsed_url.netloc:
+            self.nodes.add(parsed_url.netloc)
+        elif parsed_url.path:
+            self.nodes.add(parsed_url.path)
+        else:
+            raise ValueError('Invalid URL')
+
+
+#defines a function that creates a new block and adds it to the blockchain 
+    def create_block(self, nonce, previous_hash):
+        """Add a block of transactions to the blockchain"""
+        block = {'block_number': len(self.chain) + 1,
+                 'timestamp': time(),
+                 'transactions': self.transactions,
+                 'nonce': nonce,
+                 'previous_hash': previous_hash}
+        self.transactions = []  #clears the pending transaction list because thosse transactions have now been placed inside the newly created block 
+        self.chain.append(block)
+        return block
+
+
+    @staticmethod
+    def valid_proof(transactions, last_hash, nonce, difficulty=MINING_DIFFICULTY):
+        guess = (json.dumps(transactions, sort_keys=True) + str(last_hash) + str(nonce)).encode('utf8')
+        return hashlib.sha256(guess).hexdigest()[:difficulty] == '0' * difficulty
+
+#defines the function responsible for finding a valid mining nonce 
+    def proof_of_work(self):
+        #calculates the hash of the most recently created block 
+        last_hash = self.hash(self.chain[-1])
+        nonce = 0
+        #keeps trying different none values until a valid hash is found
+        while not self.valid_proof(self.transactions, last_hash, nonce):
+            nonce += 1
+        return nonce
+
+    @staticmethod
+    def hash(block):
+        # sort_keys keeps the dictionary ordered so we always get the same hash
+        return hashlib.sha256(json.dumps(block, sort_keys=True).encode('utf8')).hexdigest()
+
+#defines a function that recieves a new transaction from a user 
+    def submit_transaction(self, values):
+        """Check the signature and the ticket rules, then add the transaction to the pending list."""
+        #creates a new dictionary containing only the requiered transaction fields 
+        tx = {k: values[k] for k in TX_FIELDS}
+        tx['signature'] = values['signature']
+        if tx['type'] == 'REWARD':
+            raise ValueError('Reward transactions are created by miners only')
+        if not verify_signature(tx['sender_public_key'], tx_message(tx), tx['signature']):
+            raise ValueError('Invalid digital signature')
+        #rebuilds the blockchain state using all confirmed transactions
+        build_state(self.chain, self.transactions + [tx])      # raises ValueError if a rule is broken
+        self.transactions.append(tx)
+        return len(self.chain) + 1
+
+    def mine(self):
+        if not self.transactions:
+            raise ValueError('No pending transactions to mine')
+        nonce = self.proof_of_work()
+        # Reward for mining a block
+        self.transactions.append({'type': 'REWARD', 'sender_public_key': MINING_SENDER,
+                                  'recipient_public_key': self.node_id, 'item': '', 'amount': str(MINING_REWARD),
+                                  'timestamp': str(time()), 'signature': ''})
+        return self.create_block(nonce, self.hash(self.chain[-1]))
+
+
+#checks if an entire blockchain is valid 
+    def valid_chain(self, chain):
+        """Returns (True, '') if the chain is valid, otherwise (False, reason)."""
+        state, last_block = new_state(), chain[0]
+        for block in chain[1:]:
+            n = block['block_number']
+            if block['previous_hash'] != self.hash(last_block):
+                return False, 'Block %d: link to the previous block is broken' % n
+            #gets all transactions except the last one
+            transactions = block['transactions'][:-1]            # the last one is the mining reward
+            if not self.valid_proof(transactions, block['previous_hash'], block['nonce']):
+                return False, 'Block %d: transactions were changed after mining' % n
+            #starts checking the transactions inside the current block 
+            try:
+                for tx in transactions:
+                    if not verify_signature(tx['sender_public_key'], tx_message(tx), tx['signature']):
+                        raise ValueError('Invalid digital signature')
+                    apply_rules(state, tx)
+            except ValueError as e:
+                return False, 'Block %d: %s' % (n, e)
+            except (KeyError, TypeError):
+                return False, 'Block %d: malformed transaction' % n
+            last_block = block
+        return True, ''
+
+#a function that compares this blockchain with other registered nodes 
+    def resolve_conflicts(self):
+        new_chain, max_length = None, len(self.chain)
+        for node in self.nodes:
+            #attempts to contact another node adn request its blockchain 
+            try:
+                response = requests.get('http://' + node + '/chain', timeout=5)
+            except requests.RequestException:
+                continue
+            if response.status_code == 200:
+                length, chain = response.json()['length'], response.json()['chain']
+                if length > max_length and self.valid_chain(chain)[0]:
+                    max_length, new_chain = length, chain
+        if new_chain:
+            self.chain = new_chain
+            return True
+        return False
+
+#defines a function that intentially changes an old transaction
+    def tamper(self):
+        """Demo only: secretly edit an old transaction so the chain check can catch it."""
+        for block in self.chain:
+            if block['transactions']:
+                block['transactions'][0]['amount'] = '0'
+                return block['block_number']
+        raise ValueError('Nothing to tamper with yet')
+
+
+#instantiate the Blockchain
+blockchain = Blockchain()
+
+#instantiate the Node
+app = Flask(__name__)
+CORS(app)
+
+
+#creates a route for the main homepage 
+@app.route('/')
+def index():
+    return render_template('./index.html')
+
+
+#creates a route for the configuration page 
+@app.route('/configure')
+def configure():
+    return render_template('./configure.html')
+
+#creates a GET route to retrieve pending transactions 
+@app.route('/transactions/get', methods=['GET'])
+def get_transactions():
+    return jsonify({'transactions': blockchain.transactions}), 200
+
+
+#creates a GET route that allows users to retrieve the blockchain 
+@app.route('/chain', methods=['GET'])
+def get_chain():
+    return jsonify({'chain': blockchain.chain, 'length': len(blockchain.chain)}), 200
+
+
+#creates a GET route that retrieves the current ticketing system state 
+@app.route('/state', methods=['GET'])
+def get_state():
+    valid, message = blockchain.valid_chain(blockchain.chain)
+    state = build_state(blockchain.chain) if valid else new_state()
+    return jsonify({
+        'valid': valid, 'message': message or 'Chain is valid',
+        'events': [{'id': k, 'capacity': EVENT_CAPACITY, **e} for k, e in state['events'].items()],
+        'tickets': [{'id': k, **t} for k, t in state['tickets'].items()],
+        'rules': {'capacity': EVENT_CAPACITY, 'max_per_wallet': MAX_PER_WALLET,
+                  'resale_cap_percent': RESALE_CAP_PERCENT, 'royalty_percent': ROYALTY_PERCENT},
+    }), 200
+
+
+#creates a GET route that allows the frontend to request mining 
+@app.route('/mine', methods=['GET'])
+def mine():
+    try:
+        block = blockchain.mine()
+    except ValueError as e:
+        return jsonify({'message': str(e)}), 400
+    return jsonify({'message': 'New block created', 'block_number': block['block_number'],
+                    'transactions': block['transactions'], 'nonce': block['nonce'],
+                    'previous_hash': block['previous_hash']}), 200
+
+
+#creates a POST route for submitting new transactions 
+@app.route('/transactions/new', methods=['POST'])
+def new_transaction():
+    values = request.form
+    if not all(k in values for k in TX_FIELDS + ['signature']):
+        return jsonify({'message': 'Missing values'}), 400
+    try:
+        block_number = blockchain.submit_transaction(values)
+    except ValueError as e:
+        return jsonify({'message': str(e)}), 406
+    return jsonify({'message': 'Transaction will be added to Block ' + str(block_number)}), 201
+
+
+#creates a GET route that allows the user to test blockchain tampering 
+@app.route('/tamper', methods=['GET'])
+def tamper():
+    try:
+        return jsonify({'message': 'Block %d was secretly edited' % blockchain.tamper()}), 200
+    except ValueError as e:
+        return jsonify({'message': str(e)}), 400
+
+
+#creates a GET route to retrieve all registered blockchain nodes 
+@app.route('/nodes/get', methods=['GET'])
+def get_nodes():
+    return jsonify({'nodes': list(blockchain.nodes)}), 200
+
+
+#creates a GET route that allows the node to check for blockchain conflicts 
+@app.route('/nodes/resolve', methods=['GET'])
+def consensus():
+    if blockchain.resolve_conflicts():
+        return jsonify({'message': 'Our chain was replaced', 'new_chain': blockchain.chain}), 200
+    return jsonify({'message': 'Our chain is authoritative', 'chain': blockchain.chain}), 200
+
+
+#creates a POST route for registering new blockchain nodes 
+@app.route('/nodes/register', methods=['POST'])
+def register_node():
+    nodes = (request.form.get('nodes') or '').replace(' ', '').split(',')
+    if nodes == ['']:
+        return jsonify({'message': 'Error: Please supply a valid list of nodes'}), 400
+    for node in nodes:
+        blockchain.register_node(node)
+    return jsonify({'message': 'Nodes have been added', 'total_nodes': list(blockchain.nodes)}), 200
+
+if __name__ == '__main__':
+    from argparse import ArgumentParser
+
+    parser = ArgumentParser()
+    parser.add_argument('-p', '--port', default=5001, type=int, help="port to listen to")
+    args = parser.parse_args()
+    app.run(host='127.0.0.1', port=args.port, debug=True)
