@@ -52,5 +52,32 @@ class Transaction:
 # initialize the client
 app = Flask(__name__)
 
+@app.route('/')
+def index():
+    return render_template('./index.html')
 
+
+@app.route('/make/transaction')
+def make_transactions():
+    return render_template('./make_transaction.html')
+
+
+@app.route('/entry/code')
+def entry_code_page():
+    return render_template('./entry_code.html')
+
+
+@app.route('/view/tickets')
+def view_tickets():
+    return render_template('./view_tickets.html')
+
+
+@app.route('/wallet/new')
+def new_wallet():
+    private_key = RSA.generate(2048)
+    public_key = private_key.publickey()
+    return jsonify({
+        'private_key': binascii.hexlify(private_key.export_key(format='DER')).decode('ascii'),
+        'public_key': binascii.hexlify(public_key.export_key(format='DER')).decode('ascii'),
+    }), 200
         
