@@ -109,3 +109,52 @@ class Blockchain:
             self.state(chain)
             return True
         except (ValueError,KeyError,TypeError,IndexError): return False
+        
+blockchain = Blockchain()
+app = Flask(__name__); CORS(app)
+@app.route('/')
+def index(): return render_template('index.html')
+@app.route('/chain')
+def chain(): return jsonify(chain=blockchain.chain,length=len(blockchain.chain),valid=blockchain.valid_chain(blockchain.chain))
+@app.route('/state')
+def state():
+    with blockchain.lock:
+        events,tickets,_ = blockchain.state(pending=True)
+        return jsonify(events=events,tickets=tickets,pending=len(blockchain.transactions))
+@app.route('/transactions/get')
+def pending(): return jsonify(transactions=blockchain.transactions)
+@app.route('/transactions/new',methods=['POST'])
+def submit():
+    try:
+        data=request.get_json(); n=blockchain.submit_transaction(data['transaction'],data['signature']); return jsonify(message=f'Accepted for block {n}'),201
+    except (ValueError,KeyError,TypeError,IndexError) as e: return jsonify(message=str(e)),400
+@app.route('/mine',methods=['POST'])
+def mine():
+    with blockchain.lock:
+        if not blockchain.transactions: return jsonify(message='No pending transactions'),400
+        # Mine promptly; stale pending check-ins cannot enter a block.
+        now=time(); nonce=blockchain.proof_of_work()
+        candidate=dict(block_number=len(blockchain.chain)+1,timestamp=now,transactions=blockchain.transactions,nonce=nonce,previous_hash=blockchain.hash(blockchain.chain[-1]))
+        if not blockchain.valid_chain(blockchain.chain+[candidate]): return jsonify(message='Pending transactions invalid or stale; restart demo'),400
+        return jsonify(block=blockchain.create_block(nonce,candidate['previous_hash'],now))
+@app.route('/nodes/register',methods=['POST'])
+def register():
+    # Local classroom prototype only: explicitly register loopback peers.
+    url=request.get_json()['url'].rstrip('/')
+    from urllib.parse import urlparse
+    p=urlparse(url)
+    if p.scheme!='http' or p.hostname!='127.0.0.1' or not p.port or p.path: return jsonify(message='Use http://127.0.0.1:PORT'),400
+    blockchain.nodes.add(url); return jsonify(nodes=sorted(blockchain.nodes))
+@app.route('/nodes/resolve',methods=['POST'])
+def resolve():
+    with blockchain.lock:
+        if blockchain.transactions: return jsonify(message='Mine pending transactions first'),400
+        for node in blockchain.nodes:
+            try:
+                c=requests.get(node+'/chain',timeout=3).json()['chain']
+                if len(c)>len(blockchain.chain) and blockchain.valid_chain(c): blockchain.chain=c
+            except (requests.RequestException,ValueError,KeyError): pass
+        return jsonify(length=len(blockchain.chain))
+if __name__=='__main__':
+    from argparse import ArgumentParser
+    p=ArgumentParser(); p.add_argument('-p',type=int,default=5001); app.run(host='127.0.0.1',port=p.parse_args().p)
